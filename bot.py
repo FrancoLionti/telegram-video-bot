@@ -4,9 +4,6 @@ import asyncio
 import logging
 import tempfile
 from pathlib import Path
-from threading import Thread
-
-from flask import Flask, jsonify
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 import yt_dlp
@@ -14,7 +11,6 @@ import google.generativeai as genai
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-PORT = int(os.environ.get("PORT", 8080))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -55,12 +51,16 @@ YDL_OPTS = {
     "geo_bypass_country": "US",
     "extractor_retries": 3,
     "fragment_retries": 3,
+    "js_runtimes": {"node": {}},
     "user_agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/131.0.0.0 Safari/537.36"
     ),
     "extractor_args": {
+        "youtube": {
+            "remote_components": ["ejs:github"],
+        },
         "tiktok": {
             "api_hostname": ["m.tiktok.com"],
         },
@@ -69,16 +69,6 @@ YDL_OPTS = {
         },
     },
 }
-
-app = Flask(__name__)
-
-@app.route("/")
-@app.route("/health")
-def health():
-    return jsonify({"status": "ok"}), 200
-
-def run_flask():
-    app.run(host="0.0.0.0", port=PORT, debug=False, use_reloader=False)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -98,22 +88,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         await update.message.reply_text("Envía un link de video para convertir a audio.")
 
-def download_audio(url: str) -> str | None:
+def download_audio(url: str) -> str:
     with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
-        try:
-            info = ydl.extract_info(url, download=True)
-            if not info:
-                return None
-            base = ydl.prepare_filename(info)
-            base = base.rsplit(".", 1)[0]
-            mp3_path = base + ".mp3"
-            if Path(mp3_path).exists():
-                return mp3_path
-            for f in DOWNLOADS_DIR.glob("*.mp3"):
-                return str(f)
-        except Exception as e:
-            logger.error("yt-dlp error for %s: %s", url, e)
-            return None
+        info = ydl.extract_info(url, download=True)
+        if not info:
+            raise Exception("No se pudo extraer información del video")
+        base = ydl.prepare_filename(info)
+        base = base.rsplit(".", 1)[0]
+        mp3_path = base + ".mp3"
+        if Path(mp3_path).exists():
+            return mp3_path
+        for f in DOWNLOADS_DIR.glob("*.mp3"):
+            return str(f)
+        raise Exception("No se encontró el archivo de audio generado")
 
 async def process_urls(update: Update, context: ContextTypes.DEFAULT_TYPE, urls: list):
     msg = await update.message.reply_text("⏳")
@@ -124,9 +111,14 @@ async def process_urls(update: Update, context: ContextTypes.DEFAULT_TYPE, urls:
         await context.bot.send_chat_action(chat_id=chat_id, action="upload_audio")
 
         loop = asyncio.get_event_loop()
-        audio_path = await loop.run_in_executor(None, download_audio, url)
+        try:
+            audio_path = await loop.run_in_executor(None, download_audio, url)
+        except Exception as e:
+            error_msg = str(e)[:200]
+            await msg.edit_text(f"❌ {error_msg}")
+            return
 
-        if audio_path and Path(audio_path).exists():
+        if Path(audio_path).exists():
             file_size = Path(audio_path).stat().st_size
             if file_size > 50 * 1024 * 1024:
                 await msg.edit_text(f"⚠️ El archivo pesa {file_size / 1024 / 1024:.1f}MB (límite 50MB).")
@@ -139,9 +131,6 @@ async def process_urls(update: Update, context: ContextTypes.DEFAULT_TYPE, urls:
             )
             Path(audio_path).unlink()
             success = True
-        else:
-            await msg.edit_text(f"❌ No se pudo descargar ese enlace. Probá con otro.")
-            return
 
     if success:
         await msg.delete()
@@ -155,8 +144,6 @@ async def process_conversation(update: Update, text: str):
         await update.message.reply_text("😅 No pude procesar eso ahora.")
 
 def main():
-    Thread(target=run_flask, daemon=True).start()
-
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
