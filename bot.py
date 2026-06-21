@@ -3,11 +3,15 @@ import re
 import asyncio
 import logging
 import tempfile
+import subprocess
 from pathlib import Path
+from dotenv import load_dotenv
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 import yt_dlp
 import google.generativeai as genai
+
+load_dotenv()
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
@@ -135,6 +139,57 @@ async def process_urls(update: Update, context: ContextTypes.DEFAULT_TYPE, urls:
     if success:
         await msg.delete()
 
+async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = await update.message.reply_text("⏳ Convirtiendo video a audio...")
+    chat_id = update.effective_chat.id
+
+    src = update.message.video or update.message.document
+    if not src:
+        await msg.edit_text("❌ No se pudo leer el archivo de video.")
+        return
+
+    file = await context.bot.get_file(src.file_id)
+    ext = "mp4"
+    if update.message.document and update.message.document.file_name:
+        ext = update.message.document.file_name.rsplit(".", 1)[-1]
+    input_path = str(DOWNLOADS_DIR / f"input_{chat_id}.{ext}")
+    output_path = str(DOWNLOADS_DIR / f"output_{chat_id}.mp3")
+
+    await file.download_to_drive(input_path)
+    await context.bot.send_chat_action(chat_id=chat_id, action="upload_audio")
+
+    loop = asyncio.get_event_loop()
+    try:
+        await loop.run_in_executor(None, convert_local_video, input_path, output_path)
+    except Exception as e:
+        Path(input_path).unlink(missing_ok=True)
+        await msg.edit_text(f"❌ Error al convertir: {str(e)[:200]}")
+        return
+
+    file_size = Path(output_path).stat().st_size
+    if file_size > 50 * 1024 * 1024:
+        await msg.edit_text(f"⚠️ El audio pesa {file_size / 1024 / 1024:.1f}MB (límite 50MB).")
+        Path(input_path).unlink(missing_ok=True)
+        Path(output_path).unlink(missing_ok=True)
+        return
+
+    await update.message.reply_audio(
+        audio=output_path,
+        title=Path(output_path).stem,
+        performer="🎵 VideoBot",
+    )
+    Path(input_path).unlink(missing_ok=True)
+    Path(output_path).unlink(missing_ok=True)
+    await msg.delete()
+
+def convert_local_video(input_path: str, output_path: str):
+    result = subprocess.run(
+        ["ffmpeg", "-i", input_path, "-vn", "-acodec", "libmp3lame", "-ab", "192k", output_path, "-y"],
+        capture_output=True, text=True, timeout=300,
+    )
+    if result.returncode != 0:
+        raise Exception(f"FFmpeg error: {result.stderr[:200]}")
+
 async def process_conversation(update: Update, text: str):
     try:
         resp = await chat_session.send_message_async(text)
@@ -146,6 +201,7 @@ async def process_conversation(update: Update, text: str):
 def main():
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, handle_video))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
     logger.info("Bot iniciado - esperando mensajes...")
