@@ -1,52 +1,46 @@
-# Telegram Video Bot 🎵
+# Peti_services (PetiBot - MP3 & Persistent Google Drive QRs) 🎵📱
 
-Bot de Telegram que descarga videos desde enlaces (YouTube, TikTok, Instagram, etc.) y los convierte a audio MP3. También acepta **videos subidos directamente** y los convierte.
+Servicio silencioso para Windows (bandeja del sistema) que corre el bot de Telegram **PetiBot** en standby con consumo mínimo de recursos y delega cada tarea pesada a **workers efímeros** (`task_worker.py`) que liberan su memoria al terminar.
 
-## Cómo usarlo
+## Qué hace
 
-| Acción | Resultado |
+| Acción en Telegram | Resultado |
 |---|---|
-| Enviar un link de video | Audio MP3 descargado |
-| Subir un archivo de video | Audio MP3 convertido |
-| Escribir un mensaje | Respuesta con Gemini AI (si configurado) |
+| Enviar un link de video (YouTube, TikTok, Instagram, etc.) | Audio MP3 descargado (worker efímero `yt-dlp`) |
+| Subir un archivo de video | Audio MP3 convertido (worker efímero `ffmpeg`) |
+| Enviar una foto, PDF, documento o audio | Sube a Google Drive (`PetiBot QRs`), lo hace público y devuelve el QR (vista previa + PNG 300 DPI) |
+| Enviar un link de Google Drive | Genera QR directo (si es imagen pública, usa enlace directo sin interfaz de Drive) |
+| `/qr <link o texto>` | Genera QR estático para cualquier enlace o texto |
+| Responder a un mensaje/video con `/qr` | Genera QR de ese mensaje o sube ese video a Drive y arma el QR |
+| Subir un video con comentario `/qr Nombre` | Sube el video a Google Drive y genera QR (en vez de convertirlo a MP3) |
 
-## Inicio rápido
+## Arquitectura `Peti_services`
 
-### 1️ Crear el bot en Telegram
-[@BotFather](https://t.me/BotFather) → `/newbot` → te da el `BOT_TOKEN`
+- **`peti_service.py`**: Host silencioso (`pythonw.exe`) con ícono en la bandeja del sistema, mutex de instancia única, logs rotados (`logs/peti_services.log`) y auto-reinicio ante caídas.
+- **`bot.py`**: Dispatcher liviano en standby (long-polling de Telegram, `drop_pending_updates=False` para procesar mensajes pendientes apenas prende la PC).
+- **`task_worker.py`**: Subprocesos efímeros sin ventana (`CREATE_NO_WINDOW`) para `yt-dlp`, `ffmpeg`, `qrcode`/`Pillow` y `Google Drive`. Al terminar la tarea, el proceso muere y devuelve toda la RAM a Windows.
 
-### 2️ Configurar
+## Inicio automático en Windows
 
-Editá el archivo `.env` y poné tu token:
-
-```
-BOT_TOKEN=el_token_que_te_dio_botfather
-GEMINI_API_KEY=opcional_si_quieres_chat
-```
-
-### 3️ Correr
-
-Hacé doble clic en **`start_bot.bat`**
-
-O desde terminal:
+Registrar la tarea programada `Peti_services` (arranca al iniciar sesión sin consola) y el acceso directo en `Escritorio\MySoftware\Peti_services.lnk`:
 
 ```powershell
-pip install -r requirements.txt
-python bot.py
+powershell -ExecutionPolicy Bypass -File .\install_peti_services.ps1
 ```
 
-### 4️ Auto-inicio (opcional)
+Para quitar el inicio automático:
 
-Hacé doble clic en **`install_startup.bat`** para que el bot arranque solo cada vez que inicies Windows.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall_peti_services.ps1
+```
 
-Para sacarlo: borrá `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\VideoBot.bat`
+## Vincular Google Drive (una sola vez)
 
-## Requisitos
+Para que PetiBot suba fotos, PDFs y archivos automáticamente a Google Drive:
 
-- Python 3.11+
-- FFmpeg ([descargar](https://ffmpeg.org/))
-- Node.js (para YouTube, [descargar](https://nodejs.org/))
+1. Abrí [Google Cloud Console](https://console.cloud.google.com/) y habilitá **Google Drive API**.
+2. En **Google Auth Platform / Pantalla de consentimiento OAuth** (tipo **Externo**), hacé clic en **Publicar aplicación (Publish App)** para que el token **no venza cada 7 días**.
+3. Creá un **ID de cliente de OAuth → App de escritorio (Desktop app)**, descargá el JSON y guardalo en esta carpeta como `credentials.json`.
+4. Hacé clic derecho en el ícono de **Peti_services** en la bandeja → **Vincular Google Drive...** (o corré `python setup_drive.py`).
 
-## Licencia
-
-Uso educativo y personal. Sin fines comerciales.
+> **Nota:** Aunque todavía no hayas vinculado Google Drive, el bot ya genera QRs al instante si le mandan enlaces de Google Drive o usan `/qr <link o texto>`.

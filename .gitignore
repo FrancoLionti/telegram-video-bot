@@ -2,3 +2,8 @@
 __pycache__/
 *.pyc
 *.pyo
+logs/
+credentials.json
+token.json
+google_credentials.json
+google_token.json
